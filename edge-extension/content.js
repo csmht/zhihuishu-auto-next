@@ -39,6 +39,8 @@
     replayCount: 0,
     lastAction: '初始化就绪',
     collapsed: false,
+    switchingKp: false,
+    emptyCardsStreak: 0,
     activeCardKey: '',
     activeCardEnteredAt: 0,
     baselineFinishedCount: null,
@@ -330,92 +332,163 @@
     return !video.paused;
   }
 
+  function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
   function findCollapseHeaderButton(collapseItem) {
     if (!collapseItem) return null;
-    for (const child of collapseItem.children) {
-      if (child.matches && child.matches('button.el-collapse-item__header')) {
-        return child;
-      }
-      if (child.matches && child.matches('[role="tab"], .el-collapse-item__header')) {
-        const inner = child.querySelector('button.el-collapse-item__header');
-        return inner || child;
+    // 兼容 Element Plus 2.7+ 将 button.el-collapse-item__header 包裹在 div[role="heading"] 内的结构
+    const candidates = collapseItem.querySelectorAll(
+      'button.el-collapse-item__header, .el-collapse-item__header'
+    );
+    for (const el of candidates) {
+      if (typeof el.closest === 'function') {
+        if (el.closest('.el-collapse-item') === collapseItem) {
+          return el;
+        }
+      } else {
+        return el;
       }
     }
     return null;
   }
 
-  function expandAncestorsIfNeeded(el) {
-    let expandedAny = false;
-    let node = el.parentElement;
+  function isCollapseItemExpanded(collapseItem, btn) {
+    if (!collapseItem) return false;
+    if (collapseItem.classList.contains('is-active')) return true;
+    if (btn && btn.classList.contains('is-active')) return true;
+    if (btn && btn.getAttribute('aria-expanded') === 'true') return true;
+    const parentRoleTab = btn?.parentElement;
+    if (parentRoleTab && parentRoleTab.getAttribute?.('aria-expanded') === 'true') return true;
+    return false;
+  }
+
+  // 自外向内逐层展开祖先折叠容器（大篇章 -> 知识单元），兼容手风琴/动画与懒加载
+  async function expandAncestorsTopDown(el) {
+    const ancestors = [];
+    let node = el?.parentElement;
     while (node) {
       if (node.classList && node.classList.contains('el-collapse-item')) {
-        const btn = findCollapseHeaderButton(node);
-        if (btn && btn.getAttribute('aria-expanded') === 'false') {
-          btn.click();
-          expandedAny = true;
-        }
+        ancestors.unshift(node);
       }
       node = node.parentElement;
+    }
+
+    let expandedAny = false;
+    for (const item of ancestors) {
+      const btn = findCollapseHeaderButton(item);
+      if (btn && !isCollapseItemExpanded(item, btn)) {
+        btn.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        btn.click();
+        expandedAny = true;
+        await sleep(350);
+      }
     }
     return expandedAny;
   }
 
-  function tryEnterNextKnowledgePoint() {
+  function clickKnowledgePointElement(kpEl) {
+    if (!kpEl) return;
+    kpEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    // 点击内部标题区域可同时触发标题与整行容器上的 Vue 点击监听（事件冒泡）
+    const titleTarget = kpEl.querySelector('.section-item-collapse-title') || kpEl;
+    titleTarget.click();
+    if (!kpEl.classList.contains('active') && titleTarget !== kpEl) {
+      kpEl.click();
+    }
+  }
+
+  function isFollowingElement(refEl, targetEl) {
+    if (!refEl || !targetEl || refEl === targetEl) return false;
+    if (typeof targetEl.contains === 'function' && targetEl.contains(refEl)) return false;
+    if (typeof refEl.compareDocumentPosition === 'function') {
+      return Boolean(refEl.compareDocumentPosition(targetEl) & Node.DOCUMENT_POSITION_FOLLOWING);
+    }
+    return false;
+  }
+
+  async function tryEnterNextKnowledgePoint() {
     if (!settings.autoNextKnowledgePoint) {
       log('当前知识点最后一个资源已完成（未开启跨知识点切换），已暂停');
       stop();
       return 'stopped';
     }
-
-    const kpItems = Array.from(
-      document.querySelectorAll('.section-item-collapse .section-item-collapse-info')
-    );
-    const activeKpIdx = kpItems.findIndex((el) => el.classList.contains('active'));
-
-    if (activeKpIdx >= 0 && activeKpIdx + 1 < kpItems.length) {
-      const nextKp = kpItems[activeKpIdx + 1];
-      const nextKpTitle =
-        nextKp.querySelector('.title-text')?.textContent?.trim() || `知识点 #${activeKpIdx + 2}`;
-      const expanded = expandAncestorsIfNeeded(nextKp);
-      const clickNext = () => {
-        nextKp.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        nextKp.click();
-        log(`本知识点已完成 → 切换知识点：${nextKpTitle}`);
-      };
-      if (expanded) {
-        setTimeout(clickNext, 300);
-      } else {
-        clickNext();
-      }
-      return 'advanced_kp';
+    if (state.switchingKp) {
+      return 'switching_kp';
     }
 
-    if (activeKpIdx >= 0) {
-      const activeKp = kpItems[activeKpIdx];
-      const allCollapseItems = Array.from(
-        document.querySelectorAll('.section-item-collapse .el-collapse-item')
-      );
-      for (const item of allCollapseItems) {
-        const btn = findCollapseHeaderButton(item);
-        if (
-          btn &&
-          btn.getAttribute('aria-expanded') === 'false' &&
-          typeof activeKp.compareDocumentPosition === 'function' &&
-          (activeKp.compareDocumentPosition(item) & Node.DOCUMENT_POSITION_FOLLOWING)
-        ) {
-          btn.click();
-          log('展开后续折叠目录，下一周期继续检测');
-          return 'expanded_next_group';
+    state.switchingKp = true;
+    try {
+      const getKpItems = () =>
+        Array.from(
+          document.querySelectorAll('.section-item-collapse .section-item-collapse-info')
+        );
+
+      let kpItems = getKpItems();
+      let activeKpIdx = kpItems.findIndex((el) => el.classList.contains('active'));
+      const activeKp = activeKpIdx >= 0 ? kpItems[activeKpIdx] : null;
+
+      // 情况 1：下一个知识点已在 DOM 中（可能位于已展开或未展开的下一个知识单元/大篇章内）
+      if (activeKpIdx >= 0 && activeKpIdx + 1 < kpItems.length) {
+        const nextKp = kpItems[activeKpIdx + 1];
+        const nextKpTitle =
+          nextKp.querySelector('.title-text')?.textContent?.trim() || `知识点 #${activeKpIdx + 2}`;
+        await expandAncestorsTopDown(nextKp);
+        clickKnowledgePointElement(nextKp);
+        state.emptyCardsStreak = 0;
+        log(`本知识点已完成 → 切换知识点：${nextKpTitle}`);
+        return 'advanced_kp';
+      }
+
+      // 情况 2：后续知识单元/大篇章采用懒加载，需先展开后面的折叠目录再查找新渲染出的知识点
+      if (activeKp) {
+        for (let depth = 0; depth < 3; depth++) {
+          const allCollapseItems = Array.from(
+            document.querySelectorAll('.section-item-collapse .el-collapse-item')
+          );
+          let expandedOne = false;
+          for (const item of allCollapseItems) {
+            if (!isFollowingElement(activeKp, item)) continue;
+            const btn = findCollapseHeaderButton(item);
+            if (btn && !isCollapseItemExpanded(item, btn)) {
+              btn.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              btn.click();
+              expandedOne = true;
+              log('展开下一个折叠知识单元/篇章...');
+              await sleep(450);
+              break;
+            }
+          }
+
+          if (!expandedOne) break;
+
+          // 展开后重新检查是否出现了新的知识点
+          kpItems = getKpItems();
+          activeKpIdx = kpItems.findIndex((el) => el === activeKp || el.classList.contains('active'));
+          if (activeKpIdx >= 0 && activeKpIdx + 1 < kpItems.length) {
+            const nextKp = kpItems[activeKpIdx + 1];
+            const nextKpTitle =
+              nextKp.querySelector('.title-text')?.textContent?.trim() ||
+              `知识点 #${activeKpIdx + 2}`;
+            await expandAncestorsTopDown(nextKp);
+            clickKnowledgePointElement(nextKp);
+            state.emptyCardsStreak = 0;
+            log(`展开目录并进入下一个知识点：${nextKpTitle}`);
+            return 'advanced_kp';
+          }
         }
       }
-    }
 
-    log('已是当前目录最后一个知识点的最后一个资源，已自动暂停');
-    stop();
-    return 'finished_all';
+      log('已是当前目录最后一个知识点的最后一个资源，已自动暂停');
+      stop();
+      return 'finished_all';
+    } finally {
+      state.switchingKp = false;
+    }
   }
 
-  function advanceFromActiveCard(cards, activeIdx, title, sourceLabel) {
+  async function advanceFromActiveCard(cards, activeIdx, title, sourceLabel) {
     state.videoFullSince = 0;
     state.replayCount = 0;
 
@@ -446,7 +519,7 @@
       };
     }
 
-    const kpAction = tryEnterNextKnowledgePoint();
+    const kpAction = await tryEnterNextKnowledgePoint();
     return {
       action: kpAction,
       source: sourceLabel,
@@ -641,18 +714,31 @@
       state.currentStatus = '等待加载';
       state.currentProgress = '0/0';
       state.videoHint = '';
+      const kpInfoEmpty = getActiveKnowledgeInfo();
+      state.emptyCardsStreak += 1;
+      if (
+        settings.autoNextKnowledgePoint &&
+        ((kpInfoEmpty.domSidebarTotal === 0 && state.emptyCardsStreak >= 2) ||
+          state.emptyCardsStreak >= 6)
+      ) {
+        log(`当前知识点「${kpInfoEmpty.name || '未知'}」无学习资源，自动跳过进入下一个知识点`);
+        state.emptyCardsStreak = 0;
+        const kpAction = await tryEnterNextKnowledgePoint();
+        return { action: kpAction, reason: 'empty_kp_skipped' };
+      }
       log('暂未检测到资源列表，等待页面加载');
       return { action: 'no_cards' };
     }
+    state.emptyCardsStreak = 0;
 
     const activeIdx = cards.findIndex((c) => c.classList.contains('active'));
     if (activeIdx === -1) {
-      state.currentTitle = '-';
-      state.currentStatus = '未选中';
-      state.currentProgress = `0/${cards.length}`;
-      state.videoHint = '';
-      log('未检测到当前选中资源，等待中');
-      return { action: 'no_active_card' };
+      const firstCard = cards[0];
+      const firstTitle = getCardTitle(firstCard);
+      firstCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      firstCard.click();
+      log(`当前知识点尚未选中资源，自动选中第 1 项：${firstTitle}`);
+      return { action: 'selected_first_card', title: firstTitle };
     }
 
     const activeCard = cards[activeIdx];
@@ -751,7 +837,7 @@
     }
     const ms = clampNumber(settings.intervalSec, 2, 300, 5) * 1000;
     state.timerId = window.setInterval(() => {
-      if (state.running && !state.backendQuerying) {
+      if (state.running && !state.backendQuerying && !state.switchingKp) {
         checkOnce();
       }
     }, ms);

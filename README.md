@@ -1,4 +1,4 @@
-# 智慧树新形态课程 - 自动切换助手（v1.2.1）
+# 智慧树新形态课程 - 自动切换助手（v1.2.2）
 
 专为智慧树新形态课程学习页（`https://ai-smart-course-student-pro.zhihuishu.com/learnPage/*`）制作的 **Microsoft Edge / Chrome** 浏览器扩展工具（Manifest V3，免装油猴）。
 
@@ -19,7 +19,7 @@
 ```text
 zhihuishu-auto-next/
 ├── edge-extension/          # Edge / Chrome 原生扩展（推荐直接加载此目录）
-│   ├── manifest.json        # Manifest V3 清单（v1.2.1）
+│   ├── manifest.json        # Manifest V3 清单（v1.2.2）
 │   ├── page-hook.js         # 主世界只读请求捕获（videoEndTime & 后端进度确认）
 │   ├── content.js           # DOM/播放进度检测、重播兜底、左下角控制浮窗
 │   ├── popup.html           # 浏览器工具栏控制面板
