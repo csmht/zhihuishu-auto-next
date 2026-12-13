@@ -188,7 +188,18 @@
   function isCardInOptionalSection(card) {
     if (!card) return false;
 
-    // 1. 检查卡片自身（标题和完成角标之外）是否带有「选学/选修」标签
+    // 1. 精准匹配智慧树真实结构：.resources-section > .resources-detail-title（「必学资源」/「选学资源」）
+    const section = card.closest?.('.resources-section');
+    if (section) {
+      const titleEl = section.querySelector('.resources-detail-title');
+      if (titleEl) {
+        const titleText = (titleEl.textContent || '').replace(/\s+/g, '').trim();
+        if (isOptionalHeadingText(titleText)) return true;
+        if (isRequiredHeadingText(titleText)) return false;
+      }
+    }
+
+    // 2. 检查卡片自身（标题和完成角标之外）是否带有「选学/选修」标签
     const innerEls = card.querySelectorAll('span, div, p, em, i, a, label');
     for (const el of innerEls) {
       if (
@@ -203,14 +214,16 @@
       if (OPTIONAL_TAG_EXACT_SET.has(txt)) return true;
     }
 
-    // 2. 在资源区容器内查找位于该卡片之前的最近一个分组标题（「必学资源」vs「选学资源」）
+    // 3. 兜底：在 .resources-detail-container（而非 .resources-list-box）内找卡片之前的最近分组标题
     const scope =
-      card.closest?.('.resources-list-box') ||
-      card.closest?.('.resources-list')?.parentElement?.parentElement ||
+      card.closest?.('.resources-detail-container') ||
+      document.querySelector('.resources-detail-container') ||
       document.body;
     if (!scope || typeof scope.querySelectorAll !== 'function') return false;
 
-    const headingCandidates = scope.querySelectorAll('h1, h2, h3, h4, h5, h6, p, div, span');
+    const headingCandidates = scope.querySelectorAll(
+      '.resources-detail-title, h1, h2, h3, h4, h5, h6, p, div, span'
+    );
     let nearestHeadingType = '';
 
     for (const el of headingCandidates) {
@@ -513,12 +526,8 @@
   function clickKnowledgePointElement(kpEl) {
     if (!kpEl) return;
     kpEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    // 点击内部标题区域可同时触发标题与整行容器上的 Vue 点击监听（事件冒泡）
-    const titleTarget = kpEl.querySelector('.section-item-collapse-title') || kpEl;
-    titleTarget.click();
-    if (!kpEl.classList.contains('active') && titleTarget !== kpEl) {
-      kpEl.click();
-    }
+    // 直接点击 .section-item-collapse-info（单次触发，避免 Vue 异步更新导致的重复点击）
+    kpEl.click();
   }
 
   function isFollowingElement(refEl, targetEl) {
@@ -560,6 +569,7 @@
         clickKnowledgePointElement(nextKp);
         state.emptyCardsStreak = 0;
         log(`本知识点已完成 → 切换知识点：${nextKpTitle}`);
+        await sleep(1000);
         return 'advanced_kp';
       }
 
