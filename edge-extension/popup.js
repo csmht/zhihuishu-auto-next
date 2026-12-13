@@ -5,6 +5,8 @@ const DEFAULT_SETTINGS = {
   maxReplayAttempts: 3,
   autoNextKnowledgePoint: true,
   skipCompletedResources: false,
+  onlyRequiredResources: true,
+  skipOtherTagResources: true,
   showPanel: true,
 };
 
@@ -26,6 +28,8 @@ const els = {
   maxReplayAttempts: document.getElementById('maxReplayAttempts'),
   autoNextKp: document.getElementById('autoNextKp'),
   skipCompleted: document.getElementById('skipCompleted'),
+  onlyRequired: document.getElementById('onlyRequired'),
+  skipOtherTag: document.getElementById('skipOtherTag'),
   showPanel: document.getElementById('showPanel'),
 };
 
@@ -40,6 +44,8 @@ function renderSettings(s) {
   els.maxReplayAttempts.value = String(currentSettings.maxReplayAttempts);
   els.autoNextKp.checked = Boolean(currentSettings.autoNextKnowledgePoint);
   els.skipCompleted.checked = Boolean(currentSettings.skipCompletedResources);
+  els.onlyRequired.checked = Boolean(currentSettings.onlyRequiredResources);
+  els.skipOtherTag.checked = Boolean(currentSettings.skipOtherTagResources);
   els.showPanel.checked = Boolean(currentSettings.showPanel);
 
   if (currentSettings.enabled) {
@@ -174,6 +180,14 @@ function init() {
 
   els.skipCompleted.addEventListener('change', () => {
     saveAndPush({ skipCompletedResources: els.skipCompleted.checked });
+  });
+
+  els.onlyRequired.addEventListener('change', () => {
+    saveAndPush({ onlyRequiredResources: els.onlyRequired.checked });
+  });
+
+  els.skipOtherTag.addEventListener('change', () => {
+    saveAndPush({ skipOtherTagResources: els.skipOtherTag.checked });
   });
 
   els.showPanel.addEventListener('change', () => {

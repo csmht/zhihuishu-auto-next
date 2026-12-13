@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "智慧树新形态课程 - 自动切换助手",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "每 5 秒检测当前学习资源；仅在视频按 videoEndTime 播满且页面仍未完成时请求一次后端确认；若后端仍未完成则自动重播兜底。",
   "permissions": [
     "storage",

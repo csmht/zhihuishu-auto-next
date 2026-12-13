@@ -10,6 +10,8 @@
     maxReplayAttempts: 3, // 播满但后端仍未完成时，最多自动重播兜底次数（0 表示关闭重播）
     autoNextKnowledgePoint: true, // 当前知识点全部完成后，自动进入下一个知识点
     skipCompletedResources: false, // false: 按顺序进入下一个；true: 直接跳到下一个未完成
+    onlyRequiredResources: true, // 仅学习必学资源，跳过选学资源
+    skipOtherTagResources: true, // 跳过带有「其它/其他」标签或会新开页面的外链资源
     showPanel: true, // 是否显示页面左下角状态浮窗
   };
 
@@ -152,10 +154,130 @@
     return false;
   }
 
-  function getResourceCards() {
+  const SKIP_TAG_EXACT_SET = new Set([
+    '其它',
+    '其他',
+    '外链',
+    '网页',
+    '链接',
+    '外部链接',
+    '网页链接',
+    '网站',
+  ]);
+
+  const OPTIONAL_TAG_EXACT_SET = new Set(['选学', '选修', '选学资源', '选修资源', '拓展资源']);
+
+  function getAllResourceCards() {
     return Array.from(
       document.querySelectorAll('.resources-list .basic-info-video-card-container')
     );
+  }
+
+  function isOptionalHeadingText(text) {
+    const t = String(text || '').replace(/\s+/g, '');
+    if (!t || t.length > 16) return false;
+    return /^(选学资源|选修资源|拓展资源|选学|选修)/.test(t);
+  }
+
+  function isRequiredHeadingText(text) {
+    const t = String(text || '').replace(/\s+/g, '');
+    if (!t || t.length > 16) return false;
+    return /^(必学资源|必修资源|必学|必修)/.test(t);
+  }
+
+  function isCardInOptionalSection(card) {
+    if (!card) return false;
+
+    // 1. 检查卡片自身（标题和完成角标之外）是否带有「选学/选修」标签
+    const innerEls = card.querySelectorAll('span, div, p, em, i, a, label');
+    for (const el of innerEls) {
+      if (
+        el.closest?.('.video-title') ||
+        el.closest?.('.finished-icon') ||
+        el.closest?.('.page-num')
+      ) {
+        continue;
+      }
+      if (el.children && el.children.length > 0) continue;
+      const txt = (el.textContent || '').replace(/\s+/g, '').trim();
+      if (OPTIONAL_TAG_EXACT_SET.has(txt)) return true;
+    }
+
+    // 2. 在资源区容器内查找位于该卡片之前的最近一个分组标题（「必学资源」vs「选学资源」）
+    const scope =
+      card.closest?.('.resources-list-box') ||
+      card.closest?.('.resources-list')?.parentElement?.parentElement ||
+      document.body;
+    if (!scope || typeof scope.querySelectorAll !== 'function') return false;
+
+    const headingCandidates = scope.querySelectorAll('h1, h2, h3, h4, h5, h6, p, div, span');
+    let nearestHeadingType = '';
+
+    for (const el of headingCandidates) {
+      if (el === card || (typeof el.contains === 'function' && el.contains(card))) continue;
+      if (typeof card.contains === 'function' && card.contains(el)) continue;
+      if (el.children && el.children.length > 1) continue;
+      const txt = (el.textContent || '').replace(/\s+/g, '').trim();
+      if (!txt || txt.length > 16) continue;
+
+      const isOpt = isOptionalHeadingText(txt);
+      const isReq = isRequiredHeadingText(txt);
+      if (!isOpt && !isReq) continue;
+
+      if (typeof el.compareDocumentPosition === 'function') {
+        const rel = el.compareDocumentPosition(card);
+        if (rel & Node.DOCUMENT_POSITION_FOLLOWING) {
+          nearestHeadingType = isOpt ? 'optional' : 'required';
+        }
+      }
+    }
+
+    return nearestHeadingType === 'optional';
+  }
+
+  function getOtherOrExternalTagReason(card) {
+    if (!card) return '';
+    if (card.querySelector('a[target="_blank"]')) {
+      return '外链(新开页面)';
+    }
+    const innerEls = card.querySelectorAll('span, div, p, em, i, a, label, img');
+    for (const el of innerEls) {
+      if (
+        el.closest?.('.video-title') ||
+        el.closest?.('.finished-icon') ||
+        el.closest?.('.page-num')
+      ) {
+        continue;
+      }
+      if (el.tagName === 'IMG') {
+        const alt = (el.getAttribute?.('alt') || '').replace(/\s+/g, '').trim();
+        const titleAttr = (el.getAttribute?.('title') || '').replace(/\s+/g, '').trim();
+        if (SKIP_TAG_EXACT_SET.has(alt)) return `「${alt}」标签`;
+        if (SKIP_TAG_EXACT_SET.has(titleAttr)) return `「${titleAttr}」标签`;
+        continue;
+      }
+      if (el.children && el.children.length > 0) continue;
+      const txt = (el.textContent || '').replace(/\s+/g, '').trim();
+      if (SKIP_TAG_EXACT_SET.has(txt)) {
+        return `「${txt}」标签`;
+      }
+    }
+    return '';
+  }
+
+  function getCardSkipReason(card) {
+    if (settings.onlyRequiredResources && isCardInOptionalSection(card)) {
+      return '选学资源';
+    }
+    if (settings.skipOtherTagResources) {
+      const otherReason = getOtherOrExternalTagReason(card);
+      if (otherReason) return otherReason;
+    }
+    return '';
+  }
+
+  function getResourceCards() {
+    return getAllResourceCards().filter((card) => !getCardSkipReason(card));
   }
 
   function getCardTitle(card) {
@@ -708,8 +830,10 @@
       return { action: 'blocked_by_dialog' };
     }
 
-    const cards = getResourceCards();
-    if (cards.length === 0) {
+    const allCards = getAllResourceCards();
+    const cards = allCards.filter((card) => !getCardSkipReason(card));
+
+    if (allCards.length === 0) {
       state.currentTitle = '-';
       state.currentStatus = '等待加载';
       state.currentProgress = '0/0';
@@ -731,13 +855,51 @@
     }
     state.emptyCardsStreak = 0;
 
+    // 若页面有资源卡片，但全部属于「选学资源」或「其它标签」被过滤掉，直接切下一知识点
+    if (cards.length === 0) {
+      const kpInfoSkip = getActiveKnowledgeInfo();
+      log(`当前知识点「${kpInfoSkip.name || '未知'}」无可学习的必学资源（已跳过选学/其它资源），进入下一知识点`);
+      const kpAction = await tryEnterNextKnowledgePoint();
+      return { action: kpAction, reason: 'all_cards_filtered' };
+    }
+
     const activeIdx = cards.findIndex((c) => c.classList.contains('active'));
     if (activeIdx === -1) {
+      // 检查当前激活的卡片是否正好落在被跳过的选学/其它资源上
+      const rawActiveIdx = allCards.findIndex((c) => c.classList.contains('active'));
+      if (rawActiveIdx !== -1) {
+        const rawActiveCard = allCards[rawActiveIdx];
+        const skipReason = getCardSkipReason(rawActiveCard);
+        const rawTitle = getCardTitle(rawActiveCard);
+        const nextLearnableAfter = allCards
+          .slice(rawActiveIdx + 1)
+          .find((c) => !getCardSkipReason(c) && (!settings.skipCompletedResources || !getCardStatus(c).completed));
+        if (nextLearnableAfter) {
+          const nextTitle = getCardTitle(nextLearnableAfter);
+          nextLearnableAfter.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          nextLearnableAfter.click();
+          log(`跳过${skipReason}「${rawTitle}」→ 进入下一必学资源：${nextTitle}`);
+          return { action: 'skipped_excluded_card', skippedTitle: rawTitle, skipReason, toTitle: nextTitle };
+        }
+        // 后面没有更多可学习的必学资源了：若前面的必学资源已全部完成，直接进入下一个知识点；否则选中第 1 个未完成必学资源
+        const firstUnfinished = cards.find((c) => !getCardStatus(c).completed);
+        if (firstUnfinished) {
+          const t = getCardTitle(firstUnfinished);
+          firstUnfinished.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          firstUnfinished.click();
+          log(`跳过${skipReason}「${rawTitle}」→ 切回未完成必学资源：${t}`);
+          return { action: 'selected_unfinished_required', skippedTitle: rawTitle, skipReason, toTitle: t };
+        }
+        log(`跳过${skipReason}「${rawTitle}」，当前知识点必学资源已完成 → 切换下一知识点`);
+        const kpAction = await tryEnterNextKnowledgePoint();
+        return { action: kpAction, reason: 'skipped_trailing_excluded' };
+      }
+
       const firstCard = cards[0];
       const firstTitle = getCardTitle(firstCard);
       firstCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
       firstCard.click();
-      log(`当前知识点尚未选中资源，自动选中第 1 项：${firstTitle}`);
+      log(`当前知识点尚未选中必学资源，自动选中第 1 项：${firstTitle}`);
       return { action: 'selected_first_card', title: firstTitle };
     }
 
